@@ -13,13 +13,11 @@ func (e *ClaudeExecutor) ForAPIKey() cliproxyauth.ProviderExecutor {
 	if e == nil {
 		return (*ClaudeExecutor)(nil)
 	}
-	return &ClaudeExecutor{
-		cfg:                     e.cfg.ForAPIKey(),
-		requestLogProvider:      e.requestLogProvider,
-		upstreamModelNormalizer: e.upstreamModelNormalizer,
-		oauthProfileFetcher:     e.oauthProfileFetcher,
-		oauthToolAliases:        e.claudeOAuthToolAliasStore(),
-	}
+	aliases := e.claudeOAuthToolAliasStore()
+	scoped := *e
+	scoped.cfg = e.cfg.ForAPIKey()
+	scoped.oauthToolAliases = aliases
+	return &scoped
 }
 
 func (e GeminiExecutor) ForAPIKey() cliproxyauth.ProviderExecutor {
