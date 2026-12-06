@@ -85,7 +85,8 @@ func preserveEmbeddedFallbackModels(remote *staticModelsJSON) {
 }
 
 func appendMissingModels(remote, fallback []*ModelInfo) []*ModelInfo {
-	if len(fallback) == 0 {
+	// An explicit empty section disables static entries for that provider.
+	if (remote != nil && len(remote) == 0) || len(fallback) == 0 {
 		return remote
 	}
 	seen := make(map[string]struct{}, len(remote))
@@ -177,7 +178,7 @@ func modelSectionChanged(a, b []*ModelInfo) bool {
 	}
 	for i := range a {
 		if a[i] != nil && b[i] != nil {
-			if !reflect.DeepEqual(a[i].NativeCapabilities, b[i].NativeCapabilities) || a[i].SupportConfigurationUpdate != b[i].SupportConfigurationUpdate {
+			if a[i].SupportsDecisions != b[i].SupportsDecisions || a[i].SupportConfigurationUpdate != b[i].SupportConfigurationUpdate || !reflect.DeepEqual(a[i].NativeCapabilities, b[i].NativeCapabilities) {
 				return true
 			}
 		}

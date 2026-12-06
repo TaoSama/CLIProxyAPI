@@ -57,8 +57,7 @@ const (
 	LevelHigh ThinkingLevel = "high"
 	// LevelXHigh sets extra-high thinking effort
 	LevelXHigh ThinkingLevel = "xhigh"
-	// LevelMax sets maximum thinking effort.
-	// This is currently used by Claude 4.6 adaptive thinking (opus supports "max").
+	// LevelMax sets maximum thinking effort on models that support it.
 	LevelMax ThinkingLevel = "max"
 	// LevelUltra is a client-facing tier above max. Providers without a native
 	// ultra tier may explicitly map it to their highest supported effort.
