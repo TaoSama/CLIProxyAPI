@@ -402,6 +402,9 @@ type StreamChunk struct {
 	// PayloadError reports a failure already encoded in Payload so it can be
 	// attributed before delivery. Err still signals the end of the stream.
 	PayloadError error
+	// PairedTerminalError reports that this payload chunk is immediately followed
+	// by a paired terminal StreamChunk.Err on the same stream.
+	PairedTerminalError bool
 	// Err reports any terminal error encountered while producing chunks.
 	Err error
 }

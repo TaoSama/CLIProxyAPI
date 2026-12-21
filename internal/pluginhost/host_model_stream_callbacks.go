@@ -15,6 +15,21 @@ func (h *Host) callHostModelExecuteStream(ctx context.Context, request []byte) (
 	if errUnmarshal := json.Unmarshal(request, &req); errUnmarshal != nil {
 		return nil, fmt.Errorf("decode host model execution stream request: %w", errUnmarshal)
 	}
+	out, err := h.handleHostModelExecuteStream(ctx, req)
+	if err != nil {
+		return nil, err
+	}
+	result, errMarshal := marshalRPCResult(out)
+	if errMarshal != nil {
+		if resp, ok := out.(pluginapi.HostModelStreamResponse); ok && resp.StreamID != "" && h != nil && h.modelStreams != nil {
+			h.modelStreams.close(hostCallbackPluginIDFromContext(ctx), hostCallbackInstanceFromContext(ctx), resp.StreamID)
+		}
+		return nil, errMarshal
+	}
+	return result, nil
+}
+
+func (h *Host) handleHostModelExecuteStream(ctx context.Context, req rpcHostModelExecutionRequest) (any, error) {
 	if !req.Stream {
 		return nil, fmt.Errorf("host.model.execute_stream requires stream=true")
 	}
@@ -115,16 +130,11 @@ func (h *Host) callHostModelExecuteStream(ctx context.Context, request []byte) (
 			return nil, fmt.Errorf("host callback context closed while opening model stream")
 		}
 	}
-	result, errMarshal := marshalRPCResult(pluginapi.HostModelStreamResponse{
+	return pluginapi.HostModelStreamResponse{
 		StatusCode: stream.StatusCode,
 		Headers:    cloneHeader(stream.Headers),
 		StreamID:   streamID,
-	})
-	if errMarshal != nil {
-		h.modelStreams.close(callerPluginID, callerInstance, streamID)
-		return nil, errMarshal
-	}
-	return result, nil
+	}, nil
 }
 
 func (h *Host) callHostModelStreamRead(ctx context.Context, request []byte) ([]byte, error) {
@@ -132,6 +142,14 @@ func (h *Host) callHostModelStreamRead(ctx context.Context, request []byte) ([]b
 	if errUnmarshal := json.Unmarshal(request, &req); errUnmarshal != nil {
 		return nil, fmt.Errorf("decode host model stream read request: %w", errUnmarshal)
 	}
+	out, err := h.handleHostModelStreamRead(ctx, req)
+	if err != nil {
+		return nil, err
+	}
+	return marshalRPCResult(out)
+}
+
+func (h *Host) handleHostModelStreamRead(ctx context.Context, req pluginapi.HostModelStreamReadRequest) (any, error) {
 	if h == nil || h.modelStreams == nil {
 		return nil, fmt.Errorf("host model stream bridge is unavailable")
 	}
@@ -140,14 +158,14 @@ func (h *Host) callHostModelStreamRead(ctx context.Context, request []byte) ([]b
 		return nil, errRead
 	}
 	resp := pluginapi.HostModelStreamReadResponse{
-		Payload: append([]byte(nil), chunk.Payload...),
+		Payload: chunk.Payload,
 		Done:    done,
 	}
 	if chunk.Err != nil {
 		resp.Error = chunk.Err.Error()
 		resp.Done = true
 	}
-	return marshalRPCResult(resp)
+	return resp, nil
 }
 
 func (h *Host) callHostModelStreamClose(ctx context.Context, request []byte) ([]byte, error) {
@@ -155,8 +173,16 @@ func (h *Host) callHostModelStreamClose(ctx context.Context, request []byte) ([]
 	if errUnmarshal := json.Unmarshal(request, &req); errUnmarshal != nil {
 		return nil, fmt.Errorf("decode host model stream close request: %w", errUnmarshal)
 	}
+	out, err := h.handleHostModelStreamClose(ctx, req)
+	if err != nil {
+		return nil, err
+	}
+	return marshalRPCResult(out)
+}
+
+func (h *Host) handleHostModelStreamClose(ctx context.Context, req pluginapi.HostModelStreamCloseRequest) (any, error) {
 	if h != nil && h.modelStreams != nil {
 		h.modelStreams.close(hostCallbackPluginIDFromContext(ctx), hostCallbackInstanceFromContext(ctx), req.StreamID)
 	}
-	return marshalRPCResult(rpcEmptyResponse{})
+	return rpcEmptyResponse{}, nil
 }

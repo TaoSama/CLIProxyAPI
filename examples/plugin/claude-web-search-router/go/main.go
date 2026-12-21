@@ -58,6 +58,7 @@ import "C"
 import (
 	"context"
 	"fmt"
+	"github.com/router-for-me/CLIProxyAPI/v8/examples/plugin/internal/bridge"
 	"net/http"
 	"strings"
 	"sync/atomic"
@@ -142,8 +143,7 @@ type rpcModelRouteRequest struct {
 
 func main() {}
 
-//export cliproxy_plugin_init
-func cliproxy_plugin_init(host *C.cliproxy_host_api, plugin *C.cliproxy_plugin_api) C.int {
+func initLegacy(host *C.cliproxy_host_api, plugin *C.cliproxy_plugin_api) C.int {
 	if plugin == nil {
 		return 1
 	}
@@ -189,31 +189,43 @@ func cliproxyPluginFree(ptr unsafe.Pointer, _ C.size_t) {
 func cliproxyPluginShutdown() {}
 
 func handleMethod(method string, request []byte) ([]byte, error) {
+	v, err := dispatch(method, bridge.Request{Raw: request})
+	if e, ok := err.(*pluginabi.Error); ok {
+		return errorEnvelope(e.Code, e.Message), nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return okEnvelope(v)
+}
+
+func dispatch(method string, request bridge.Request) (any, error) {
 	switch method {
 	case pluginabi.MethodPluginRegister, pluginabi.MethodPluginReconfigure:
-		if errConfigure := configure(request); errConfigure != nil {
+		if errConfigure := configureRequest(request); errConfigure != nil {
 			return nil, errConfigure
 		}
-		return okEnvelope(pluginRegistration())
+		return pluginRegistration(), nil
 	case pluginabi.MethodModelRoute:
-		return routeModel(request)
+		return routeRequest(request)
 	case pluginabi.MethodExecutorIdentifier:
-		return okEnvelope(map[string]string{"identifier": pluginIdentifier})
+		return map[string]string{"identifier": pluginIdentifier}, nil
 	case pluginabi.MethodExecutorExecute:
 		return execute(request)
 	case pluginabi.MethodExecutorExecuteStream:
 		return executeStream(request)
 	case pluginabi.MethodExecutorCountTokens:
-		return okEnvelope(pluginapi.ExecutorResponse{Payload: []byte(`{"input_tokens":0}`)})
+		return pluginapi.ExecutorResponse{Payload: []byte(`{"input_tokens":0}`)}, nil
 	default:
-		return errorEnvelope("unknown_method", "unknown method: "+method), nil
+		return nil, pluginabi.NewError("unknown_method", "unknown method: "+method)
 	}
 }
 
-func configure(raw []byte) error {
+func configure(raw []byte) error { return configureRequest(bridge.Request{Raw: raw}) }
+func configureRequest(raw bridge.Request) error {
 	var req lifecycleRequest
-	if len(raw) > 0 {
-		if errUnmarshal := json.Unmarshal(raw, &req); errUnmarshal != nil {
+	if raw.Present() {
+		if errUnmarshal := raw.Decode(&req); errUnmarshal != nil {
 			return errUnmarshal
 		}
 	}
@@ -293,14 +305,15 @@ func pluginRegistration() registration {
 	}
 }
 
-func routeModel(raw []byte) ([]byte, error) {
+func routeModel(raw []byte) ([]byte, error) { return handleMethod(pluginabi.MethodModelRoute, raw) }
+func routeRequest(raw bridge.Request) (any, error) {
 	var req rpcModelRouteRequest
-	if errUnmarshal := json.Unmarshal(raw, &req); errUnmarshal != nil {
+	if errUnmarshal := raw.Decode(&req); errUnmarshal != nil {
 		return nil, errUnmarshal
 	}
 	cfg := loadedConfig()
 	if !cfg.Enabled {
-		return okEnvelope(pluginapi.ModelRouteResponse{Handled: false})
+		return pluginapi.ModelRouteResponse{Handled: false}, nil
 	}
 	// Codex attaches web_search alongside its normal tool set on every reasoning
 	// turn, so the exclusive-web_search gate would never match. Relax it for the
@@ -311,35 +324,35 @@ func routeModel(raw []byte) ([]byte, error) {
 		requireWebSearchOnly = false
 	}
 	if !isSupportedWebSearchRequest(req.SourceFormat, req.Body, requireWebSearchOnly) {
-		return okEnvelope(pluginapi.ModelRouteResponse{Handled: false})
+		return pluginapi.ModelRouteResponse{Handled: false}, nil
 	}
 	// Non-matching upstream models pass through to their native provider.
 	if !modelMatchesOnly(req.UpstreamModels, req.RequestedModel, cfg.OnlyModels) {
-		return okEnvelope(pluginapi.ModelRouteResponse{Handled: false})
+		return pluginapi.ModelRouteResponse{Handled: false}, nil
 	}
 	if isOpenAIResponsesSourceFormat(req.SourceFormat) {
-		return okEnvelope(routeOpenAIResponsesWebSearch(cfg, req.ModelRouteRequest))
+		return routeOpenAIResponsesWebSearch(cfg, req.ModelRouteRequest), nil
 	}
 	route := strings.TrimSpace(cfg.Route)
 	if isFallbackRoute(route) {
-		return okEnvelope(routeWithFallback(cfg, req.ModelRouteRequest))
+		return routeWithFallback(cfg, req.ModelRouteRequest), nil
 	}
 	if plans := executionPlansForRoute(cfg, req.ModelRouteRequest, route); len(plans) > 0 {
-		return okEnvelope(pluginapi.ModelRouteResponse{
+		return pluginapi.ModelRouteResponse{
 			Handled:    true,
 			TargetKind: pluginapi.ModelRouteTargetSelf,
 			Reason:     "claude_code_web_search_orchestrated",
-		})
+		}, nil
 	}
 	backend := routeBackend(route)
 	resp, ok := tryRouteBackend(backend, cfg, req.ModelRouteRequest)
 	if ok {
-		return okEnvelope(resp)
+		return resp, nil
 	}
 	if strings.TrimSpace(resp.Reason) != "" {
-		return okEnvelope(resp)
+		return resp, nil
 	}
-	return okEnvelope(pluginapi.ModelRouteResponse{Handled: false})
+	return pluginapi.ModelRouteResponse{Handled: false}, nil
 }
 
 func hasProvider(providers []string, key string) bool {
@@ -352,25 +365,26 @@ func hasProvider(providers []string, key string) bool {
 	return false
 }
 
-func execute(raw []byte) ([]byte, error) {
+func execute(raw bridge.Request) (any, error) {
 	var req rpcExecutorRequest
-	if errUnmarshal := json.Unmarshal(raw, &req); errUnmarshal != nil {
+	if errUnmarshal := raw.Decode(&req); errUnmarshal != nil {
 		return nil, errUnmarshal
 	}
+	ctx := withHost(raw.Host(callHost))
 	var (
 		body    []byte
 		headers http.Header
 		errRun  error
 	)
 	if isOpenAIResponsesSourceFormat(req.SourceFormat) {
-		body, headers, errRun = runOpenAIResponsesOrchestration(context.Background(), req.ExecutorRequest, req.HostCallbackID)
+		body, headers, errRun = runOpenAIResponsesOrchestration(ctx, req.ExecutorRequest, req.HostCallbackID)
 	} else {
-		body, headers, errRun = runWebSearchWithExecutionFallback(context.Background(), req.ExecutorRequest, req.HostCallbackID)
+		body, headers, errRun = runWebSearchWithExecutionFallback(ctx, req.ExecutorRequest, req.HostCallbackID)
 	}
 	if errRun != nil {
-		return errorEnvelope("executor_error", errRun.Error()), nil
+		return nil, pluginabi.NewError("executor_error", errRun.Error())
 	}
-	return okEnvelope(pluginapi.ExecutorResponse{Payload: body, Headers: headers})
+	return pluginapi.ExecutorResponse{Payload: body, Headers: headers}, nil
 }
 
 func runTavilyClaude(ctx context.Context, req pluginapi.ExecutorRequest) ([]byte, http.Header, error) {
@@ -470,6 +484,9 @@ func hostHTTPStatusFromError(err error) int {
 	if err == nil {
 		return 0
 	}
+	if detail, ok := err.(*pluginabi.Error); ok && detail.HTTPStatus > 0 {
+		return detail.HTTPStatus
+	}
 	msg := err.Error()
 	for _, code := range []int{429, 503, 502} {
 		if strings.Contains(msg, fmt.Sprintf("%d", code)) {
@@ -505,4 +522,8 @@ func writeResponse(response *C.cliproxy_buffer, raw []byte) {
 	}
 	response.ptr = ptr
 	response.len = C.size_t(len(raw))
+}
+
+func legacyInit(host, plugin unsafe.Pointer) int {
+	return int(initLegacy((*C.cliproxy_host_api)(host), (*C.cliproxy_plugin_api)(plugin)))
 }

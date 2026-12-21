@@ -136,3 +136,21 @@ func TestStabilizeCodexLeadingDeveloperPrefix_NoLeadingRun(t *testing.T) {
 		t.Fatalf("body with no leading developer run must be unchanged")
 	}
 }
+
+func TestStabilizeCodexLeadingDeveloperPrefix_PreservesPersistentWrappers(t *testing.T) {
+	body, _ := json.Marshal(map[string]any{
+		"model": "gpt-6.3-astra",
+		"input": []map[string]any{
+			{"type": "message", "role": "developer",
+				"content": []map[string]any{{"type": "input_text", "text": "<persistent_mode>\nrules\n</persistent_mode>"}}},
+			{"type": "message", "role": "developer",
+				"content": []map[string]any{{"type": "input_text", "text": "<developer_instructions>deadline</developer_instructions>"}}},
+			{"type": "message", "role": "user",
+				"content": []map[string]any{{"type": "input_text", "text": "hi"}}},
+		},
+	})
+	out := StabilizeCodexLeadingDeveloperPrefix(body)
+	if ojson.GetBytes(out, "input.0.content.0.text").String() != "<persistent_mode>\nrules\n</persistent_mode>" {
+		t.Fatalf("persistent_mode wrapper moved from input.0: %s", out)
+	}
+}

@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/MoeForge/moego/ojson"
@@ -47,19 +48,31 @@ func StabilizeCodexLeadingDeveloperPrefix(body []byte) []byte {
 // StabilizeCodexLeadingDeveloperPrefixDoc stabilizes the leading developer/system
 // run in place before user payload rules are applied.
 func StabilizeCodexLeadingDeveloperPrefixDoc(doc *ojson.Doc) bool {
+	return StabilizeCodexLeadingDeveloperPrefixDocWithItems(doc, nil)
+}
+
+// StabilizeCodexLeadingDeveloperPrefixDocWithItems stabilizes the leading
+// developer/system run using pre-parsed input items when available so callers
+// avoid re-serializing large request bodies on the common non-matching path.
+func StabilizeCodexLeadingDeveloperPrefixDocWithItems(doc *ojson.Doc, inputItems []ojson.Result) bool {
 	if doc == nil {
 		return false
 	}
-	input := doc.Get("input")
-	if !input.IsArray() {
-		return false
+	items := inputItems
+	if items == nil {
+		input := doc.Get("input")
+		if !input.IsArray() {
+			return false
+		}
+		items = input.Array()
 	}
-	items := input.Array()
 	if len(items) < 2 {
 		return false
 	}
 
-	// Identify the contiguous leading run of developer/system message items.
+	// Identify the contiguous leading run of client developer/system message items.
+	// Stop before CPA-generated persistent-mode wrappers so their deterministic
+	// order and index (for example input.0) are preserved.
 	runEnd := 0
 	for runEnd < len(items) {
 		it := items[runEnd]
@@ -70,13 +83,14 @@ func StabilizeCodexLeadingDeveloperPrefixDoc(doc *ojson.Doc) bool {
 		if role != "developer" && role != "system" {
 			break
 		}
+		content := codexMessageContentText(it)
+		if isCodexPersistentWrapperText(content) {
+			break
+		}
 		runEnd++
 	}
-	if runEnd < 2 {
-		// Nothing to reorder; still normalize a lone leading block's id below.
-		if runEnd == 0 {
-			return false
-		}
+	if runEnd == 0 {
+		return false
 	}
 
 	type leadItem struct {
@@ -132,18 +146,19 @@ func StabilizeCodexLeadingDeveloperPrefixDoc(doc *ojson.Doc) bool {
 		return false
 	}
 
-	rebuilt := make([]string, 0, len(items))
 	for i := range ordered {
-		rebuilt = append(rebuilt, ordered[i].raw)
-	}
-	for i := runEnd; i < len(items); i++ {
-		rebuilt = append(rebuilt, items[i].Raw)
-	}
-
-	if err := doc.SetRawBytes("input", []byte("["+strings.Join(rebuilt, ",")+"]")); err != nil {
-		return false
+		if ordered[i].raw == items[i].Raw {
+			continue
+		}
+		if err := doc.SetRawBytes("input."+strconv.Itoa(i), []byte(ordered[i].raw)); err != nil {
+			return false
+		}
 	}
 	return true
+}
+
+func isCodexPersistentWrapperText(content string) bool {
+	return strings.HasPrefix(content, "<persistent_mode>") || strings.HasPrefix(content, "<developer_instructions>")
 }
 
 // codexMessageContentText concatenates the textual content of a message item so

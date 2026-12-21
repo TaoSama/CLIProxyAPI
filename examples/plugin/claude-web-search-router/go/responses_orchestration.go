@@ -310,7 +310,8 @@ func responsesWebSearchMaxResults(body []byte) int {
 // hostModelExecuteResponses runs one non-streaming OpenAI Responses turn for the
 // client model through the host callback.
 func hostModelExecuteResponses(ctx context.Context, hostCallbackID, execModel string, body []byte) ([]byte, int, error) {
-	raw, errCall := callHost(pluginabi.MethodHostModelExecute, hostModelExecutionRequest{
+	var resp pluginapi.HostModelExecutionResponse
+	errCall := hostFromContext(ctx).Do(pluginabi.MethodHostModelExecute, hostModelExecutionRequest{
 		HostModelExecutionRequest: pluginapi.HostModelExecutionRequest{
 			EntryProtocol: "openai-response",
 			ExitProtocol:  "openai-response",
@@ -319,13 +320,9 @@ func hostModelExecuteResponses(ctx context.Context, hostCallbackID, execModel st
 			Body:          body,
 		},
 		HostCallbackID: hostCallbackID,
-	})
+	}, &resp)
 	if errCall != nil {
 		return nil, hostHTTPStatusFromError(errCall), errCall
-	}
-	var resp pluginapi.HostModelExecutionResponse
-	if errDecode := json.Unmarshal(raw, &resp); errDecode != nil {
-		return nil, 0, errDecode
 	}
 	if resp.StatusCode >= 400 {
 		return nil, resp.StatusCode, fmt.Errorf("host model status %d", resp.StatusCode)
@@ -349,7 +346,8 @@ func hostModelExecuteResponses(ctx context.Context, hostCallbackID, execModel st
 // Forwarding only the answer turn keeps the client stream a single coherent
 // Responses stream; intermediate search turns are consumed internally.
 func streamResponsesTurnDetectingSearch(ctx context.Context, hostCallbackID, execModel string, body []byte, pluginStreamID string, forceForward bool) (responsesWebSearchCall, bool, error) {
-	raw, errCall := callHost(pluginabi.MethodHostModelExecuteStream, hostModelExecutionRequest{
+	var resp pluginapi.HostModelStreamResponse
+	errCall := hostFromContext(ctx).Do(pluginabi.MethodHostModelExecuteStream, hostModelExecutionRequest{
 		HostModelExecutionRequest: pluginapi.HostModelExecutionRequest{
 			EntryProtocol: "openai-response",
 			ExitProtocol:  "openai-response",
@@ -358,35 +356,28 @@ func streamResponsesTurnDetectingSearch(ctx context.Context, hostCallbackID, exe
 			Body:          body,
 		},
 		HostCallbackID: hostCallbackID,
-	})
+	}, &resp)
 	if errCall != nil {
 		return responsesWebSearchCall{}, false, errCall
 	}
-	var resp pluginapi.HostModelStreamResponse
-	if errDecode := json.Unmarshal(raw, &resp); errDecode != nil {
-		return responsesWebSearchCall{}, false, errDecode
-	}
 	if resp.StatusCode >= 400 {
-		_ = closeHostModelStream(resp.StreamID)
+		_ = closeHostModelStream(ctx, resp.StreamID)
 		return responsesWebSearchCall{}, false, fmt.Errorf("host model status %d", resp.StatusCode)
 	}
 	if strings.TrimSpace(resp.StreamID) == "" {
 		return responsesWebSearchCall{}, false, fmt.Errorf("host model stream: empty stream_id")
 	}
-	defer func() { _ = closeHostModelStream(resp.StreamID) }()
+	defer func() { _ = closeHostModelStream(ctx, resp.StreamID) }()
 
 	var (
 		buffered [][]byte
 		full     bytes.Buffer
 	)
 	for {
-		chunkRaw, errRead := callHost(pluginabi.MethodHostModelStreamRead, pluginapi.HostModelStreamReadRequest{StreamID: resp.StreamID})
+		var chunk pluginapi.HostModelStreamReadResponse
+		errRead := hostFromContext(ctx).Do(pluginabi.MethodHostModelStreamRead, pluginapi.HostModelStreamReadRequest{StreamID: resp.StreamID}, &chunk)
 		if errRead != nil {
 			return responsesWebSearchCall{}, false, errRead
-		}
-		var chunk pluginapi.HostModelStreamReadResponse
-		if errDecode := json.Unmarshal(chunkRaw, &chunk); errDecode != nil {
-			return responsesWebSearchCall{}, false, errDecode
 		}
 		if chunk.Error != "" {
 			return responsesWebSearchCall{}, false, fmt.Errorf("%s", chunk.Error)
@@ -403,7 +394,7 @@ func streamResponsesTurnDetectingSearch(ctx context.Context, hostCallbackID, exe
 
 	flush := func() error {
 		for _, b := range buffered {
-			if errEmit := emitPluginStreamChunk(pluginStreamID, bytes.Clone(b)); errEmit != nil {
+			if errEmit := emitPluginStreamChunk(ctx, pluginStreamID, bytes.Clone(b)); errEmit != nil {
 				return errEmit
 			}
 		}
